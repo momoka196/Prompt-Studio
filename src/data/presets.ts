@@ -1902,7 +1902,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
       hairBangsId: 'bangs-default',
       hairAccessoryId: null,
       appearance: {
-        text: 'ibuki (blue archive), (pointed ears:1.3), (small demon horns:1.3), (golden spiked halo:1.4), (black bat wings:1.3), (heart shaped demon tail:1.3), (blonde hair:1.3), (side ponytail:1.7), (ponytail on side:1.5), (swept bangs:1.3), loose hair strands framing face, yellow eyes, long eyelashes, (fair skin:1.1)',
+        text: '(ibuki (blue archive):1.1), (pointed ears:1.3), (small demon horns:1.3), (golden spiked halo:1.4), (black bat wings:1.3), (heart shaped demon tail:1.3), (blonde hair:1.3), (side ponytail:1.7), (ponytail on side:1.5), (swept bangs:1.3), loose hair strands framing face, yellow eyes, long eyelashes, (fair skin:1.1)',
         weight: 1.0,
       },
       outfit: {
@@ -1925,7 +1925,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
       name: 'Mari (Blue Archive)',
       hairstyleId: 'default-mari',
       appearance: {
-        text: 'mari (blue archive), (orange hair:1.5), (very long low twintails:1.5), tied low at the nape, one thick ponytail draped over shoulder reaching waist, the other flowing behind, thick side-swept bangs, soft face-framing sidelocks, loose wavy ends, blue eyes, fluffy cat ears, golden halo',
+        text: '(mari (blue archive):1.1), (orange hair:1.5), (very long low twintails:1.5), tied low at the nape, one thick ponytail draped over shoulder reaching waist, the other flowing behind, thick side-swept bangs, soft face-framing sidelocks, loose wavy ends, blue eyes, fluffy cat ears, golden halo',
         weight: 1.0,
       },
       outfit: {
@@ -1948,7 +1948,7 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
       name: 'Hoshino (Blue Archive)',
       hairstyleId: 'default-hoshino',
       appearance: {
-        text: 'hoshino (blue archive), (pink hair:1.6), (long hair:1.3), (bangs:1.2), (heterochromia:1.5), (blue eyes:1.2), (yellow eyes:1.2), (golden halo:1.5), (halo:1.4)',
+        text: '(hoshino (blue archive):1.1), (pink hair:1.6), (long hair:1.3), (bangs:1.2), (heterochromia:1.5), (blue eyes:1.2), (yellow eyes:1.2), (golden halo:1.5), (halo:1.4)',
         weight: 1.0,
       },
       outfit: {
