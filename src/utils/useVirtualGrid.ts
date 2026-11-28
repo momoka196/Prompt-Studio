@@ -4,12 +4,14 @@ export interface UseVirtualGridOptions {
   itemCount: number;
   scrollContainerRef: React.RefObject<HTMLElement | null>;
   gridContainerRef: React.RefObject<HTMLElement | null>;
+  headerContainerRef?: React.RefObject<HTMLElement | null>;
   enabled: boolean;
   estimatedRowHeight?: number;
   rowGap?: number;
   overscanRows?: number;
   resetKey?: string;
   layoutKey?: string;
+  onScrollActivity?: () => void;
 }
 
 export interface VirtualGridResult {
@@ -33,13 +35,17 @@ export function useVirtualGrid({
   itemCount,
   scrollContainerRef,
   gridContainerRef,
+  headerContainerRef,
   enabled,
-  estimatedRowHeight = 278,
+  estimatedRowHeight = 268,
   rowGap = 14,
   overscanRows = 2,
   resetKey = '',
   layoutKey = '',
+  onScrollActivity,
 }: UseVirtualGridOptions): VirtualGridResult {
+  const onScrollActivityRef = useRef(onScrollActivity);
+  onScrollActivityRef.current = onScrollActivity;
   const [columnCount, setColumnCount] = useState<1 | 2 | 3>(() => {
     if (typeof window === 'undefined') return 3;
     return resolveColumnCount(Math.min(window.innerWidth - 64, 1240));
@@ -51,6 +57,7 @@ export function useVirtualGrid({
   const rowRefCallbacksRef = useRef<Map<number, (el: HTMLElement | null) => void>>(new Map());
   const rowResizeObserverRef = useRef<ResizeObserver | null>(null);
   const firstVisibleRowRef = useRef(0);
+  const gridOffsetTopRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const measureRafIdRef = useRef<number | null>(null);
   const [measureVersion, setMeasureVersion] = useState(0);
@@ -137,12 +144,7 @@ export function useVirtualGrid({
 
     const scrollTop = scrollEl.scrollTop;
     const viewportHeight = scrollEl.clientHeight || 640;
-    let gridOffsetTop = 0;
-    if (gridEl) {
-      const gridRect = gridEl.getBoundingClientRect();
-      const scrollRect = scrollEl.getBoundingClientRect();
-      gridOffsetTop = Math.max(0, gridRect.top - scrollRect.top + scrollTop);
-    }
+    const gridOffsetTop = gridOffsetTopRef.current;
 
     const relTop = Math.max(0, scrollTop - gridOffsetTop);
     const relBottom = Math.max(relTop, scrollTop + viewportHeight - gridOffsetTop);
@@ -203,11 +205,15 @@ export function useVirtualGrid({
 
       const prev = measuredHeightsRef.current.get(rowIndex);
       const effectivePrev = prev ?? estimatedRowHeight;
-      if (Math.abs(measured - effectivePrev) > 1) {
+      if (Math.abs(measured - effectivePrev) > 4) {
         const delta = measured - effectivePrev;
         measuredHeightsRef.current.set(rowIndex, measured);
-        // 若视口上方已滚过的行发生高度修正，补偿 scrollTop 防止回跳
-        if (rowIndex < firstVisibleRowRef.current && scrollContainerRef.current) {
+        // 仅当已测量过的上方行发生动态高度变化时补偿 scrollTop，避免初次挂载 overscan 行时打断惯性滚动
+        if (
+          prev !== undefined &&
+          rowIndex < firstVisibleRowRef.current &&
+          scrollContainerRef.current
+        ) {
           scrollContainerRef.current.scrollTop += delta;
         }
         scheduleMeasureVersionBump();
@@ -240,17 +246,34 @@ export function useVirtualGrid({
     };
   }, [recordMeasuredRowHeight]);
 
-  // 监听滚动容器尺寸与网格宽度（决定列数与可视行范围）
+  const updateGridOffsetTop = useCallback(() => {
+    const scrollEl = scrollContainerRef.current;
+    const gridEl = gridContainerRef.current;
+    if (!scrollEl || !gridEl) {
+      gridOffsetTopRef.current = 0;
+      return;
+    }
+    const gridRect = gridEl.getBoundingClientRect();
+    const scrollRect = scrollEl.getBoundingClientRect();
+    gridOffsetTopRef.current = Math.max(
+      0,
+      gridRect.top - scrollRect.top + scrollEl.scrollTop
+    );
+  }, [gridContainerRef, scrollContainerRef]);
+
+  // 监听滚动容器、上方控制区与网格宽度（决定列数与可视行范围）
   useEffect(() => {
     if (!enabled) return;
     const scrollEl = scrollContainerRef.current;
     const gridEl = gridContainerRef.current;
+    const headerEl = headerContainerRef?.current ?? null;
 
     const updateWidthAndRange = () => {
       const targetWidth =
         gridEl?.clientWidth || scrollEl?.clientWidth || window.innerWidth;
       const nextCols = resolveColumnCount(targetWidth);
       setColumnCount((prev) => (prev === nextCols ? prev : nextCols));
+      updateGridOffsetTop();
       scheduleRecompute();
     };
 
@@ -263,9 +286,11 @@ export function useVirtualGrid({
       });
       if (scrollEl) resizeObserver.observe(scrollEl);
       if (gridEl) resizeObserver.observe(gridEl);
+      if (headerEl) resizeObserver.observe(headerEl);
     }
 
     const onScroll = () => {
+      onScrollActivityRef.current?.();
       scheduleRecompute();
     };
     scrollEl?.addEventListener('scroll', onScroll, { passive: true });
@@ -284,12 +309,13 @@ export function useVirtualGrid({
         measureRafIdRef.current = null;
       }
     };
-  }, [enabled, gridContainerRef, scheduleRecompute, scrollContainerRef]);
+  }, [enabled, gridContainerRef, headerContainerRef, scheduleRecompute, scrollContainerRef, updateGridOffsetTop]);
 
   // 上方折叠面板/提示条变化、总数或行高测量更新后立即重新对齐可视窗口
   useLayoutEffect(() => {
+    updateGridOffsetTop();
     computeVisibleRange();
-  }, [computeVisibleRange, itemCount, totalRows, measureVersion, resetKey, layoutKey]);
+  }, [computeVisibleRange, updateGridOffsetTop, itemCount, totalRows, measureVersion, resetKey, layoutKey]);
 
   const measureRowNode = useCallback(
     (rowIndex: number, el: HTMLElement | null) => {

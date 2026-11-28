@@ -530,14 +530,11 @@ export default function App() {
 
   const updateConfig = useCallback(
     (updater: StudioConfig | ((prev: StudioConfig) => StudioConfig)) => {
-      setConfig((prev) => {
-        const next =
-          typeof updater === 'function'
-            ? (updater as (p: StudioConfig) => StudioConfig)(prev)
-            : updater;
-        saveConfigSafely(next);
-        return next;
-      });
+      setConfig((prev) =>
+        typeof updater === 'function'
+          ? (updater as (p: StudioConfig) => StudioConfig)(prev)
+          : updater
+      );
     },
     []
   );
@@ -1509,11 +1506,15 @@ export default function App() {
   };
 
   const hasErrors = conflicts.some((c) => c.severity === 'error');
+  const publicWorkflowCardCount = useMemo(
+    () => workflowCards.reduce((sum, c) => sum + (c.isPrivate ? 0 : 1), 0),
+    [workflowCards]
+  );
 
   return (
     <div className="min-h-screen lg:h-screen lg:flex lg:flex-col bg-[#F4F4F7] text-[#1E2028]">
       {/* 顶栏（支持半屏/窄屏自动换行，避免右侧按钮裁切） */}
-      <header className="sticky top-0 z-20 min-h-[56px] shrink-0 bg-white/90 backdrop-blur-md border-b border-[#E0E0E6]">
+      <header className="sticky top-0 z-20 min-h-[56px] shrink-0 bg-white/95 border-b border-[#E0E0E6]">
         <div className="max-w-[1600px] mx-auto px-3.5 sm:px-5 min-h-[56px] py-1.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-[15px] font-bold tracking-tight text-[#1E2028] whitespace-nowrap">
@@ -1533,9 +1534,9 @@ export default function App() {
             >
               <Layers className="w-3.5 h-3.5" />
               <span>收藏工作台</span>
-              {workflowCards.some((c) => !c.isPrivate) && (
+              {publicWorkflowCardCount > 0 && (
                 <span className="text-[11px] font-mono tabular-nums opacity-85">
-                  ({workflowCards.filter((c) => !c.isPrivate).length})
+                  ({publicWorkflowCardCount})
                 </span>
               )}
             </button>
@@ -1762,7 +1763,7 @@ export default function App() {
       </main>
 
       {/* 界面底部状态栏：动态防护规则说明徽章与实时状态 */}
-      <footer className="relative shrink-0 bg-white/90 backdrop-blur-md border-t border-[#E0E0E6]">
+      <footer className="relative shrink-0 bg-white/95 border-t border-[#E0E0E6]">
         {guardHelpOpen && activeGuardAnalysis && (
           <div className="max-w-[1600px] mx-auto px-4">
             <div className="absolute bottom-[36px] left-4 right-4 sm:right-auto sm:w-[540px] z-30 rounded-[12px] border border-[#E0E0E6] bg-white shadow-[0_10px_30px_rgba(18,22,33,0.12)] p-3.5 space-y-2">

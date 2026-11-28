@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -83,6 +83,7 @@ import {
   buildWorkflowCardFromPngFile,
   computeBlobContentHash,
   computeCardContentFingerprint,
+  createCompactThumbnailDataUrl,
   dedupeAndMergeIncomingCards,
   deleteCardsFromLocalDirectory,
   ensureDirectoryWritePermission,
@@ -114,6 +115,8 @@ import {
   formatBytesCompact,
   invalidateCardImageCache,
   useCardImageSrc,
+  useCardThumbnailSrc,
+  useLazyElementVisible,
 } from '../utils/cardImageCache';
 import {
   copyCardImageBlob,
@@ -256,10 +259,24 @@ function cardHasLosslessOriginal(card: WorkflowCollectionCard): boolean {
 
 const CardThumbnailPreview: React.FC<{
   card: WorkflowCollectionCard;
+  scrollContainerRef?: React.RefObject<HTMLElement | null>;
   onOpenLightbox: (cardId: string) => void;
-}> = memo(({ card, onOpenLightbox }) => {
-  const { src, loading } = useCardImageSrc(card);
+  onBackfillThumbnail?: (cardId: string, thumbnailDataUrl: string) => void;
+}> = memo(({ card, scrollContainerRef, onOpenLightbox, onBackfillThumbnail }) => {
   const hasAny = cardHasImage(card);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const { isNearViewport, hasBeenVisible } = useLazyElementVisible(
+    triggerRef,
+    scrollContainerRef,
+    hasAny,
+    '160px 0px'
+  );
+  const { src, loading } = useCardThumbnailSrc(card, {
+    enabled: hasBeenVisible,
+    shouldLoadAsync: isNearViewport,
+    deferMs: 75,
+    onBackfillThumbnail,
+  });
 
   if (!hasAny) {
     return (
@@ -272,6 +289,7 @@ const CardThumbnailPreview: React.FC<{
 
   return (
     <button
+      ref={triggerRef}
       type="button"
       onClick={(e) => {
         e.preventDefault();
@@ -279,23 +297,24 @@ const CardThumbnailPreview: React.FC<{
         onOpenLightbox(card.id);
       }}
       title="点击查看大图（保留原图画质）"
-      className="group relative w-[84px] h-[104px] rounded-[9px] overflow-hidden border border-[#E0E0E6] bg-[#FAFAFC] shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#7C5CFC]/50"
+      className="group relative w-[84px] h-[104px] rounded-[9px] overflow-hidden border border-[#E0E0E6] bg-[#F2F3F7] shrink-0 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#7C5CFC]/50"
     >
-      {src ? (
+      {hasBeenVisible && src ? (
         <img
           src={src}
           alt={card.title}
           loading="lazy"
           decoding="async"
+          fetchPriority="low"
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
         />
       ) : (
-        <div className="w-full h-full flex items-center justify-center text-[#949AA8]">
+        <div className="w-full h-full flex items-center justify-center text-[#949AA8] bg-[#F2F3F7]">
           {loading ? (
             <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
-            <ImagePlus className="w-4 h-4" />
+            <ImagePlus className="w-4 h-4 opacity-55" />
           )}
         </div>
       )}
@@ -310,8 +329,9 @@ const DrawerThumbnailButton: React.FC<{
   card: WorkflowCollectionCard;
   alt: string;
   onOpenLightbox: (cardId: string) => void;
-}> = ({ card, alt, onOpenLightbox }) => {
-  const { src } = useCardImageSrc(card);
+  onBackfillThumbnail?: (cardId: string, thumbnailDataUrl: string) => void;
+}> = memo(({ card, alt, onOpenLightbox, onBackfillThumbnail }) => {
+  const { src } = useCardThumbnailSrc(card, onBackfillThumbnail);
   if (!cardHasImage(card)) {
     return (
       <div className="w-10 h-10 rounded-[8px] border border-[#E0E0E6] bg-[#FAFAFC] flex items-center justify-center text-[#949AA8] shrink-0">
@@ -330,6 +350,7 @@ const DrawerThumbnailButton: React.FC<{
         <img
           src={src}
           alt={alt}
+          decoding="async"
           referrerPolicy="no-referrer"
           className="w-full h-full object-cover"
         />
@@ -338,7 +359,7 @@ const DrawerThumbnailButton: React.FC<{
       )}
     </button>
   );
-};
+});
 
 const LightboxImageElement: React.FC<{
   card: WorkflowCollectionCard;
@@ -370,8 +391,312 @@ const LightboxImageElement: React.FC<{
   );
 };
 
-export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = ({
-  open,
+interface WorkflowCardItemProps {
+  card: WorkflowCollectionCard;
+  scrollContainerRef: React.RefObject<HTMLElement | null>;
+  batchSelectMode: boolean;
+  isSelected: boolean;
+  isSending: boolean;
+  hasBoundDir: boolean;
+  canApplyToChar: boolean;
+  onToggleBatchSelect: (cardId: string, shiftKey: boolean) => void;
+  onOpenLightbox: (cardId: string) => void;
+  onTogglePrivate: (cardId: string, e: React.SyntheticEvent) => void;
+  onDownloadImage: (card: WorkflowCollectionCard) => void;
+  onDownloadJson: (card: WorkflowCollectionCard) => void;
+  onWriteToFolder: (card: WorkflowCollectionCard) => void;
+  onDelete: (cardId: string, e: React.MouseEvent<HTMLButtonElement>) => void;
+  onOpenFineTuner: (card: WorkflowCollectionCard) => void;
+  onOpenApply: (card: WorkflowCollectionCard, e: React.SyntheticEvent) => void;
+  onRunCard: (card: WorkflowCollectionCard) => void;
+  onBackfillThumbnail: (cardId: string, thumbnailDataUrl: string) => void;
+}
+
+const WorkflowCardItem: React.FC<WorkflowCardItemProps> = memo(
+  ({
+    card,
+    scrollContainerRef,
+    batchSelectMode,
+    isSelected,
+    isSending,
+    hasBoundDir,
+    canApplyToChar,
+    onToggleBatchSelect,
+    onOpenLightbox,
+    onTogglePrivate,
+    onDownloadImage,
+    onDownloadJson,
+    onWriteToFolder,
+    onDelete,
+    onOpenFineTuner,
+    onOpenApply,
+    onRunCard,
+    onBackfillThumbnail,
+  }) => {
+    const posDisplay = card.applyFineTuneOnSend
+      ? card.fineTunedPositive
+      : card.extractedPositive;
+    const negDisplay = card.applyFineTuneOnSend
+      ? card.fineTunedNegative
+      : card.extractedNegative;
+    const hasModified =
+      card.fineTunedPositive.trim() !== card.extractedPositive.trim() ||
+      card.fineTunedNegative.trim() !== card.extractedNegative.trim();
+
+    return (
+      <article
+        data-card-id={card.id}
+        onClick={
+          batchSelectMode
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onToggleBatchSelect(card.id, e.shiftKey);
+              }
+            : undefined
+        }
+        className={`rounded-[14px] border overflow-hidden flex flex-col transition-colors ${
+          batchSelectMode ? 'cursor-pointer select-none' : ''
+        } ${
+          isSelected
+            ? 'border-[#7C5CFC] bg-[#FAF8FF] ring-2 ring-[#7C5CFC]/25'
+            : 'border-[#E0E0E6] bg-white hover:border-[#7C5CFC]/45'
+        }`}
+      >
+        {/* 缩略图与头部 */}
+        <div className="flex gap-3 p-3.5 border-b border-[#EAEAEF]">
+          {batchSelectMode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onToggleBatchSelect(card.id, e.shiftKey);
+              }}
+              aria-label={isSelected ? '取消选择此卡片' : '选择此卡片'}
+              className={`self-start w-7 h-7 rounded-[8px] border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                isSelected
+                  ? 'border-[#7C5CFC] bg-[#7C5CFC] text-white'
+                  : 'border-[#D2D4DF] bg-[#FAFAFC] text-[#949AA8] hover:border-[#7C5CFC]/60 hover:text-[#6B48F5]'
+              }`}
+            >
+              {isSelected ? (
+                <CheckSquare className="w-4 h-4" />
+              ) : (
+                <Square className="w-4 h-4" />
+              )}
+            </button>
+          )}
+
+          <CardThumbnailPreview
+            card={card}
+            scrollContainerRef={scrollContainerRef}
+            onOpenLightbox={onOpenLightbox}
+            onBackfillThumbnail={onBackfillThumbnail}
+          />
+
+          <div className="min-w-0 flex-1 h-[104px] flex flex-col justify-between overflow-hidden">
+            <div className="space-y-1">
+              <div className="flex items-start justify-between gap-1.5">
+                <h4 className="h-[38px] text-[13.5px] font-semibold text-[#1E2028] leading-[19px] line-clamp-2 break-words">
+                  {card.title}
+                </h4>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => onTogglePrivate(card.id, e)}
+                    title={card.isPrivate ? '取消私密并移回公开列表' : '设为私密（移入私密区）'}
+                    className={`h-7 px-2 inline-flex items-center gap-1 rounded-[7px] border text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      card.isPrivate
+                        ? 'border-[#F5B8C4] bg-[#FFF1F3] text-[#C93B58] hover:border-[#E85D75]'
+                        : 'border-[#E0E0E6] bg-white text-[#686E7E] hover:border-[#E85D75]/50 hover:text-[#C93B58]'
+                    }`}
+                  >
+                    {card.isPrivate ? (
+                      <Eye className="w-3 h-3" />
+                    ) : (
+                      <EyeOff className="w-3 h-3" />
+                    )}
+                    <span>{card.isPrivate ? '取消私密' : '设为私密'}</span>
+                  </button>
+                  {cardHasImage(card) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onDownloadImage(card);
+                      }}
+                      title="下载原始参考图"
+                      className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-[#F4F2FF] hover:text-[#7C5CFC] cursor-pointer"
+                    >
+                      <ImageDown className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onDownloadJson(card);
+                    }}
+                    title="下载卡片工作流 JSON"
+                    className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-[#F4F2FF] hover:text-[#7C5CFC] cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                  {hasBoundDir && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onWriteToFolder(card);
+                      }}
+                      title="写入当前绑定的本地文件夹"
+                      className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-emerald-50 hover:text-emerald-600 cursor-pointer"
+                    >
+                      <FolderSync className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-card-delete-btn={card.id}
+                    onClick={(e) => onDelete(card.id, e)}
+                    title="删除此卡片"
+                    aria-label={`删除卡片 ${card.title}`}
+                    className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-[#FFF1F3] hover:text-[#E85D75] cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-[11px] text-[#686E7E] truncate">
+                {card.tags.length > 0 ? card.tags.join(' · ') : '未分类'}
+              </div>
+            </div>
+
+            <div className="text-[10.5px] text-[#8E94A4] font-mono tabular-nums flex items-center gap-x-2 truncate whitespace-nowrap">
+              <span className="shrink-0">{formatFormatLabel(card.workflowFormat)}</span>
+              {card.originalImageWidth && card.originalImageHeight && (
+                <span className="shrink-0">
+                  · {card.originalImageWidth}×{card.originalImageHeight}
+                </span>
+              )}
+              {hasModified && (
+                <span className="text-[#6B48F5] font-sans font-medium shrink-0">
+                  · 已微调
+                </span>
+              )}
+              {card.lastPromptId && (
+                <span className="text-emerald-600 shrink-0">
+                  · #{card.lastPromptId.slice(0, 6)}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 可点击唤出微调的提示词摘要区（固定高度确保虚拟行高稳定；批量模式下点击同样快速勾选） */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (batchSelectMode) {
+              onToggleBatchSelect(card.id, e.shiftKey);
+            } else {
+              onOpenFineTuner(card);
+            }
+          }}
+          title={
+            batchSelectMode
+              ? '点击勾选/取消此卡片（按住 Shift 支持连选）'
+              : '点击唤出可视化 Tag 微调面板'
+          }
+          className={`h-[78px] shrink-0 px-3.5 py-2 text-left transition-colors cursor-pointer flex flex-col justify-center gap-1 overflow-hidden ${
+            isSelected
+              ? 'bg-[#F5F2FF]/80 hover:bg-[#EFEAFF]'
+              : 'bg-[#FAFAFC] hover:bg-[#F5F3FF]/60'
+          }`}
+        >
+          <div className="h-[34px] text-[11px] text-[#373C4B] font-mono line-clamp-2 break-words leading-[17px]">
+            <span className="font-sans font-semibold text-[#6B48F5] mr-1">
+              Pos:
+            </span>
+            {posDisplay || '（空）'}
+          </div>
+          <div className="h-[17px] text-[11px] leading-[17px] text-[#686E7E] font-mono line-clamp-1 break-words">
+            <span className="font-sans font-semibold text-[#E85D75] mr-1">
+              Neg:
+            </span>
+            {negDisplay || '（空）'}
+          </div>
+        </button>
+
+        {/* 卡片底部操作栏 */}
+        <div
+          onClick={(e) => {
+            if (batchSelectMode) {
+              e.stopPropagation();
+            }
+          }}
+          className="px-3 py-2.5 bg-white border-t border-[#EAEAEF] flex items-center gap-1.5"
+        >
+          {canApplyToChar && (
+            <button
+              type="button"
+              onClick={(e) => onOpenApply(card, e)}
+              title="使用指定角色卡来复刻这张收藏图（保留角色身份，带入图中的服装、动作与工作流参数）"
+              className="flex-1 min-w-0 h-8 px-2 inline-flex items-center justify-center gap-1 text-[11px] font-medium rounded-[9px] border border-[#F5B8C4] bg-[#FFF5F7] text-[#C93B58] hover:bg-[#FFE8ED] hover:border-[#E85D75] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">用角色复刻</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenFineTuner(card);
+            }}
+            className="flex-1 min-w-0 h-8 px-2 inline-flex items-center justify-center gap-1 text-[11px] font-medium rounded-[9px] border border-[#E0E0E6] bg-white text-[#4C5264] hover:border-[#7C5CFC]/50 hover:text-[#6B48F5] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">微调提示词</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onRunCard(card);
+            }}
+            disabled={isSending}
+            className="flex-1 min-w-0 h-8 px-2 inline-flex items-center justify-center gap-1 text-[11px] font-medium rounded-[9px] bg-gradient-to-b from-[#8A6CFF] to-[#7C5CFC] text-white shadow-[0_2px_6px_rgba(124,92,252,0.24)] hover:brightness-105 disabled:opacity-50 transition-all whitespace-nowrap cursor-pointer"
+          >
+            {isSending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Play className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {isSending ? '发送中...' : '运行发送 UI'}
+            </span>
+          </button>
+        </div>
+      </article>
+    );
+  }
+);
+
+const WorkflowCollectionModalContent: React.FC<
+  Omit<WorkflowCollectionModalProps, 'open'>
+> = ({
   onClose,
   cards,
   onChangeCards,
@@ -544,6 +869,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
   const jsonInputRef = useRef<HTMLInputElement | null>(null);
   const collectionImportRef = useRef<HTMLInputElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const topControlsRef = useRef<HTMLDivElement | null>(null);
   const batchToolbarRef = useRef<HTMLDivElement | null>(null);
   const cardGridRef = useRef<HTMLDivElement | null>(null);
   const lastBatchClickedIdRef = useRef<string | null>(null);
@@ -568,6 +894,9 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
   const deleteFlushScheduledRef = useRef(false);
   const deleteToastTimerRef = useRef<number | null>(null);
   const applyRunToastTimerRef = useRef<number | null>(null);
+  const thumbBackfillTimerRef = useRef<number | null>(null);
+  const pendingThumbBackfillRef = useRef<Map<string, string>>(new Map());
+  const flushThumbBackfillRef = useRef<() => void>(() => undefined);
   const burstDeletedTotalRef = useRef(0);
 
   const showApplyRunToast = useCallback(
@@ -622,6 +951,11 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
       if (applyRunToastTimerRef.current !== null) {
         window.clearTimeout(applyRunToastTimerRef.current);
       }
+      if (thumbBackfillTimerRef.current !== null) {
+        window.clearTimeout(thumbBackfillTimerRef.current);
+        thumbBackfillTimerRef.current = null;
+      }
+      flushThumbBackfillRef.current();
       clearCardImageCache();
     };
   }, []);
@@ -768,16 +1102,30 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     return filteredCards.slice(start, start + pageSize);
   }, [filteredCards, safePage, pageSize]);
 
+  const handleGridScrollActivity = useCallback(() => {
+    if (pendingThumbBackfillRef.current.size > 0) {
+      if (thumbBackfillTimerRef.current !== null) {
+        window.clearTimeout(thumbBackfillTimerRef.current);
+      }
+      thumbBackfillTimerRef.current = window.setTimeout(() => {
+        thumbBackfillTimerRef.current = null;
+        flushThumbBackfillRef.current();
+      }, 950);
+    }
+  }, []);
+
   const virtualGrid = useVirtualGrid({
     itemCount: pagedCards.length,
     scrollContainerRef: bodyScrollRef,
     gridContainerRef: cardGridRef,
-    enabled: open && pagedCards.length > 0,
-    estimatedRowHeight: 276,
+    headerContainerRef: topControlsRef,
+    enabled: pagedCards.length > 0,
+    estimatedRowHeight: 266,
     rowGap: 14,
     overscanRows: 2,
     resetKey: `${safePage}:${pageSize}:${privateView}:${activeTagFilter}:${debouncedSearch}`,
-    layoutKey: `${createPanelOpen}:${Boolean(folderNotice)}:${Boolean(importNotice)}:${Boolean(storageWarning)}:${runStatus.state}:${batchSelectMode}:${Boolean(batchProgress)}:${Boolean(syncProgress)}:${Boolean(scanProgress)}:${showAllTags}:${allCategoryTags.length}:${showSkippedDetails}:${skippedDetails.length}`,
+    layoutKey: `${createPanelOpen}:${Boolean(boundDirHandle)}:${dirPermState}:${Boolean(folderNotice)}:${Boolean(importNotice)}:${Boolean(storageWarning)}:${runStatus.state}:${batchSelectMode}:${Boolean(batchProgress)}:${Boolean(syncProgress)}:${Boolean(scanProgress)}:${showAllTags}:${allCategoryTags.length}:${showSkippedDetails}:${skippedDetails.length}`,
+    onScrollActivity: handleGridScrollActivity,
   });
 
   const scopedCardsRef = useRef<WorkflowCollectionCard[]>(scopedCards);
@@ -880,22 +1228,8 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     return scopedCards.find((c) => c.id === lightboxCardId) ?? null;
   }, [filteredCards, lightboxCardId, lightboxIndex, scopedCards]);
 
-  useEffect(() => {
-    if (!open) {
-      setPrivateView(false);
-      setActiveTagFilter('ALL');
-      setLightboxCardId(null);
-      setApplyingCardId(null);
-      setBatchSelectMode(false);
-      setSelectedCardIds(new Set());
-      lastBatchClickedIdRef.current = null;
-      clearCardImageCache();
-    }
-  }, [open]);
-
   // 通过 Ref 读取 filteredCards 与 onClose，避免 workflowCards 更新时反复卸载/重绑 window 监听
   useEffect(() => {
-    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const currentFiltered = filteredCardsRef.current;
       if (lightboxCardId) {
@@ -941,7 +1275,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, editingCardId, lightboxCardId, applyingCardId]);
+  }, [editingCardId, lightboxCardId, applyingCardId]);
 
   const applyTargetCharacter = useMemo(
     () => characters.find((c) => c.id === applyTargetCharId) ?? characters[0] ?? null,
@@ -1071,262 +1405,293 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     applyTargetCharacter?.enableFourthLora,
   ]);
 
-  const effectiveApplyBuild = useMemo(() => {
-    if (!applyingCard || !applyTargetCharacter) return null;
-    const baseShared = shared ?? DEFAULT_STUDIO_CONFIG.shared;
+  const deferredApplyOutfitText = useDeferredValue(applyOutfitText);
+  const deferredApplyPoseText = useDeferredValue(applyPoseText);
+  const deferredApplyExpressionText = useDeferredValue(applyExpressionText);
+  const deferredApplyBackgroundText = useDeferredValue(applyBackgroundText);
+  const deferredApplyNegativeText = useDeferredValue(applyNegativeText);
 
-    const hasOutfit = applyOutfit && applyOutfitText.trim().length > 0;
-    const hasPose = applyPose && applyPoseText.trim().length > 0;
-    const hasExpr =
-      applyExpression &&
-      (applyExpressionMode === 'replace' || applyExpressionText.trim().length > 0);
-    const hasBg = applyBackground && applyBackgroundText.trim().length > 0;
-    const hasNeg = applyNegative && applyNegativeText.trim().length > 0;
+  const computeApplyReplicaBuild = useCallback(
+    (texts: {
+      outfitText: string;
+      poseText: string;
+      expressionText: string;
+      backgroundText: string;
+      negativeText: string;
+    }) => {
+      if (!applyingCard || !applyTargetCharacter) return null;
+      const baseShared = shared ?? DEFAULT_STUDIO_CONFIG.shared;
 
-    const cleanPosSlot = (raw: string) =>
-      sanitizeSlotTextForTargetCharacter(raw, applyTargetCharacter, {
-        knownCharacterHints,
-      });
+      const hasOutfit = applyOutfit && texts.outfitText.trim().length > 0;
+      const hasPose = applyPose && texts.poseText.trim().length > 0;
+      const hasExpr =
+        applyExpression &&
+        (applyExpressionMode === 'replace' || texts.expressionText.trim().length > 0);
+      const hasBg = applyBackground && texts.backgroundText.trim().length > 0;
+      const hasNeg = applyNegative && texts.negativeText.trim().length > 0;
 
-    const effectiveChar: CharacterConfig = {
-      ...applyTargetCharacter,
-      outfit: applyCreateNewChar
-        ? {
-            text: hasOutfit ? cleanPosSlot(applyOutfitText) : '',
-            weight: 1.0,
-          }
-        : {
-            ...applyTargetCharacter.outfit,
-            text: hasOutfit
-              ? mergePromptSlotTexts(
-                  applyTargetCharacter.outfit.text,
-                  cleanPosSlot(applyOutfitText),
-                  applyOutfitMode
-                )
-              : applyTargetCharacter.outfit.text,
-          },
-      pose: applyCreateNewChar
-        ? {
-            text: hasPose ? cleanPosSlot(applyPoseText) : '',
-            weight: 1.0,
-          }
-        : {
-            ...applyTargetCharacter.pose,
-            text: hasPose
-              ? mergePromptSlotTexts(
-                  applyTargetCharacter.pose.text,
-                  cleanPosSlot(applyPoseText),
-                  applyPoseMode
-                )
-              : applyTargetCharacter.pose.text,
-          },
-      expression: applyCreateNewChar
-        ? {
-            text: hasExpr ? cleanPosSlot(applyExpressionText) : '',
-            weight: 1.0,
-          }
-        : {
-            ...applyTargetCharacter.expression,
-            text: hasExpr
-              ? mergePromptSlotTexts(
-                  applyTargetCharacter.expression.text,
-                  cleanPosSlot(applyExpressionText),
-                  applyExpressionMode
-                )
-              : applyTargetCharacter.expression.text,
-          },
-    };
+      const cleanPosSlot = (raw: string) =>
+        sanitizeSlotTextForTargetCharacter(raw, applyTargetCharacter, {
+          knownCharacterHints,
+        });
 
-    let effectiveShared: SharedConfig = {
-      ...baseShared,
-      background: {
-        ...baseShared.background,
-        text: hasBg
-          ? mergePromptSlotTexts(
-              baseShared.background.text,
-              cleanPosSlot(applyBackgroundText),
-              applyBackgroundMode
-            )
-          : baseShared.background.text,
-      },
-    };
+      const effectiveChar: CharacterConfig = {
+        ...applyTargetCharacter,
+        outfit: applyCreateNewChar
+          ? {
+              text: hasOutfit ? cleanPosSlot(texts.outfitText) : '',
+              weight: 1.0,
+            }
+          : {
+              ...applyTargetCharacter.outfit,
+              text: hasOutfit
+                ? mergePromptSlotTexts(
+                    applyTargetCharacter.outfit.text,
+                    cleanPosSlot(texts.outfitText),
+                    applyOutfitMode
+                  )
+                : applyTargetCharacter.outfit.text,
+            },
+        pose: applyCreateNewChar
+          ? {
+              text: hasPose ? cleanPosSlot(texts.poseText) : '',
+              weight: 1.0,
+            }
+          : {
+              ...applyTargetCharacter.pose,
+              text: hasPose
+                ? mergePromptSlotTexts(
+                    applyTargetCharacter.pose.text,
+                    cleanPosSlot(texts.poseText),
+                    applyPoseMode
+                  )
+                : applyTargetCharacter.pose.text,
+            },
+        expression: applyCreateNewChar
+          ? {
+              text: hasExpr ? cleanPosSlot(texts.expressionText) : '',
+              weight: 1.0,
+            }
+          : {
+              ...applyTargetCharacter.expression,
+              text: hasExpr
+                ? mergePromptSlotTexts(
+                    applyTargetCharacter.expression.text,
+                    cleanPosSlot(texts.expressionText),
+                    applyExpressionMode
+                  )
+                : applyTargetCharacter.expression.text,
+            },
+      };
 
-    if (hasNeg) {
-      const strippedAntiTex = stripForbiddenAntiTextureFullText(applyNegativeText).cleanedText;
-      const forbiddenMatchers = CHARACTER_FORBIDDEN_FEATURES.map((feat) => {
-        const escaped = feat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return new RegExp(`\\b${escaped}\\b`, 'i');
-      });
-      const safeNeg = splitPromptTags(strippedAntiTex)
-        .filter((token) => !forbiddenMatchers.some((re) => re.test(token)))
-        .join(', ');
+      let effectiveShared: SharedConfig = {
+        ...baseShared,
+        background: {
+          ...baseShared.background,
+          text: hasBg
+            ? mergePromptSlotTexts(
+                baseShared.background.text,
+                cleanPosSlot(texts.backgroundText),
+                applyBackgroundMode
+              )
+            : baseShared.background.text,
+        },
+      };
 
-      if (safeNeg) {
-        if (applyNegativeMode === 'replace-override') {
-          effectiveShared = {
-            ...effectiveShared,
-            manualNegativeOverride: safeNeg,
-          };
-        } else if (effectiveShared.manualNegativeOverride !== null) {
-          effectiveShared = {
-            ...effectiveShared,
-            manualNegativeOverride: mergePromptSlotTexts(
-              effectiveShared.manualNegativeOverride,
-              safeNeg,
-              'append'
-            ),
-          };
-        } else {
-          const incomingTags = splitPromptTags(safeNeg);
-          const existingAll = new Set(
-            effectiveShared.negativeGroups.flatMap((g) =>
-              g.tags.map((t) => t.text.trim().toLowerCase())
-            )
-          );
-          const toAppend = incomingTags.filter(
-            (tag) => !existingAll.has(tag.trim().toLowerCase())
-          );
-          if (toAppend.length > 0) {
-            const targetGroupExists = effectiveShared.negativeGroups.some(
-              (g) => g.id === 'general-quality'
-            );
+      if (hasNeg) {
+        const strippedAntiTex = stripForbiddenAntiTextureFullText(
+          texts.negativeText
+        ).cleanedText;
+        const forbiddenMatchers = CHARACTER_FORBIDDEN_FEATURES.map((feat) => {
+          const escaped = feat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`\\b${escaped}\\b`, 'i');
+        });
+        const safeNeg = splitPromptTags(strippedAntiTex)
+          .filter((token) => !forbiddenMatchers.some((re) => re.test(token)))
+          .join(', ');
+
+        if (safeNeg) {
+          if (applyNegativeMode === 'replace-override') {
             effectiveShared = {
               ...effectiveShared,
-              negativeGroups: effectiveShared.negativeGroups.map((g, idx) => {
-                const isTarget = targetGroupExists
-                  ? g.id === 'general-quality'
-                  : idx === effectiveShared.negativeGroups.length - 1;
-                if (!isTarget) return g;
-                return {
-                  ...g,
-                  enabled: true,
-                  tags: [
-                    ...g.tags,
-                    ...toAppend.map((text, tIdx) => ({
-                      id: `preview-neg-${tIdx}`,
-                      text,
-                      weight: 1.0,
-                    })),
-                  ],
-                };
-              }),
+              manualNegativeOverride: safeNeg,
             };
+          } else if (effectiveShared.manualNegativeOverride !== null) {
+            effectiveShared = {
+              ...effectiveShared,
+              manualNegativeOverride: mergePromptSlotTexts(
+                effectiveShared.manualNegativeOverride,
+                safeNeg,
+                'append'
+              ),
+            };
+          } else {
+            const incomingTags = splitPromptTags(safeNeg);
+            const existingAll = new Set(
+              effectiveShared.negativeGroups.flatMap((g) =>
+                g.tags.map((t) => t.text.trim().toLowerCase())
+              )
+            );
+            const toAppend = incomingTags.filter(
+              (tag) => !existingAll.has(tag.trim().toLowerCase())
+            );
+            if (toAppend.length > 0) {
+              const targetGroupExists = effectiveShared.negativeGroups.some(
+                (g) => g.id === 'general-quality'
+              );
+              effectiveShared = {
+                ...effectiveShared,
+                negativeGroups: effectiveShared.negativeGroups.map((g, idx) => {
+                  const isTarget = targetGroupExists
+                    ? g.id === 'general-quality'
+                    : idx === effectiveShared.negativeGroups.length - 1;
+                  if (!isTarget) return g;
+                  return {
+                    ...g,
+                    enabled: true,
+                    tags: [
+                      ...g.tags,
+                      ...toAppend.map((text, tIdx) => ({
+                        id: `preview-neg-${tIdx}`,
+                        text,
+                        weight: 1.0,
+                      })),
+                    ],
+                  };
+                }),
+              };
+            }
           }
         }
       }
-    }
 
-    let effectiveProfile: ComfyProfile = {
-      ...activeProfile,
-      loras: effectiveComposedLoras,
-    };
-    const hasSampling =
-      applySamplingParams &&
-      Boolean(
-        applyExtractedParams.width ||
-          applyExtractedParams.height ||
-          applyExtractedParams.steps ||
-          applyExtractedParams.cfg ||
-          applyExtractedParams.sampler ||
-          applyExtractedParams.scheduler ||
-          applyExtractedParams.denoise !== undefined ||
-          applyExtractedParams.seed !== undefined
-      );
-
-    if (hasSampling) {
-      const nextSampling: ComfySamplingParams = { ...activeProfile.sampling };
-      if (typeof applyExtractedParams.width === 'number' && applyExtractedParams.width >= 64) {
-        nextSampling.width = applyExtractedParams.width;
-      }
-      if (typeof applyExtractedParams.height === 'number' && applyExtractedParams.height >= 64) {
-        nextSampling.height = applyExtractedParams.height;
-      }
-      if (typeof applyExtractedParams.steps === 'number' && applyExtractedParams.steps >= 1) {
-        nextSampling.steps = applyExtractedParams.steps;
-      }
-      if (typeof applyExtractedParams.cfg === 'number' && applyExtractedParams.cfg > 0) {
-        nextSampling.cfg = applyExtractedParams.cfg;
-      }
-      if (typeof applyExtractedParams.sampler === 'string' && applyExtractedParams.sampler.trim()) {
-        nextSampling.sampler = applyExtractedParams.sampler.trim();
-      }
-      if (
-        typeof applyExtractedParams.scheduler === 'string' &&
-        applyExtractedParams.scheduler.trim()
-      ) {
-        nextSampling.scheduler = applyExtractedParams.scheduler.trim();
-      }
-      if (
-        typeof applyExtractedParams.denoise === 'number' &&
-        applyExtractedParams.denoise > 0 &&
-        applyExtractedParams.denoise <= 1
-      ) {
-        nextSampling.denoise = applyExtractedParams.denoise;
-      }
-      // 尊重用户当前「每次随机 Seed」设置，仅在固定 Seed 模式下同步卡片 Seed
-      if (
-        (activeProfile.sampling.seedMode ?? 'fixed') !== 'random' &&
-        typeof applyExtractedParams.seed === 'number' &&
-        applyExtractedParams.seed >= 0
-      ) {
-        nextSampling.seedMode = 'fixed';
-        nextSampling.seed = applyExtractedParams.seed;
-      }
-      effectiveProfile = {
-        ...effectiveProfile,
-        sampling: nextSampling,
+      let effectiveProfile: ComfyProfile = {
+        ...activeProfile,
+        loras: effectiveComposedLoras,
       };
-    }
+      const hasSampling =
+        applySamplingParams &&
+        Boolean(
+          applyExtractedParams.width ||
+            applyExtractedParams.height ||
+            applyExtractedParams.steps ||
+            applyExtractedParams.cfg ||
+            applyExtractedParams.sampler ||
+            applyExtractedParams.scheduler ||
+            applyExtractedParams.denoise !== undefined ||
+            applyExtractedParams.seed !== undefined
+        );
 
-    const builtPositive = buildCharacterPrompt(effectiveShared, effectiveChar, {
-      includeAppearance: true,
-      customPresets,
-      customBackgrounds,
-      activeProfile: effectiveProfile,
-    });
-    const builtNegative = buildNegativePromptWithMeta(effectiveShared, effectiveChar, {
-      includeAppearance: true,
-      customPresets,
-      customBackgrounds,
-    });
-    const activeLoraCount = effectiveComposedLoras.length;
+      if (hasSampling) {
+        const nextSampling: ComfySamplingParams = { ...activeProfile.sampling };
+        if (typeof applyExtractedParams.width === 'number' && applyExtractedParams.width >= 64) {
+          nextSampling.width = applyExtractedParams.width;
+        }
+        if (typeof applyExtractedParams.height === 'number' && applyExtractedParams.height >= 64) {
+          nextSampling.height = applyExtractedParams.height;
+        }
+        if (typeof applyExtractedParams.steps === 'number' && applyExtractedParams.steps >= 1) {
+          nextSampling.steps = applyExtractedParams.steps;
+        }
+        if (typeof applyExtractedParams.cfg === 'number' && applyExtractedParams.cfg > 0) {
+          nextSampling.cfg = applyExtractedParams.cfg;
+        }
+        if (typeof applyExtractedParams.sampler === 'string' && applyExtractedParams.sampler.trim()) {
+          nextSampling.sampler = applyExtractedParams.sampler.trim();
+        }
+        if (
+          typeof applyExtractedParams.scheduler === 'string' &&
+          applyExtractedParams.scheduler.trim()
+        ) {
+          nextSampling.scheduler = applyExtractedParams.scheduler.trim();
+        }
+        if (
+          typeof applyExtractedParams.denoise === 'number' &&
+          applyExtractedParams.denoise > 0 &&
+          applyExtractedParams.denoise <= 1
+        ) {
+          nextSampling.denoise = applyExtractedParams.denoise;
+        }
+        // 尊重用户当前「每次随机 Seed」设置，仅在固定 Seed 模式下同步卡片 Seed
+        if (
+          (activeProfile.sampling.seedMode ?? 'fixed') !== 'random' &&
+          typeof applyExtractedParams.seed === 'number' &&
+          applyExtractedParams.seed >= 0
+        ) {
+          nextSampling.seedMode = 'fixed';
+          nextSampling.seed = applyExtractedParams.seed;
+        }
+        effectiveProfile = {
+          ...effectiveProfile,
+          sampling: nextSampling,
+        };
+      }
 
-    return {
-      effectiveChar,
-      effectiveShared,
-      effectiveProfile,
-      builtPositive,
-      builtNegative,
-      activeLoraCount,
-    };
-  }, [
-    activeProfile,
-    applyBackground,
-    applyBackgroundMode,
-    applyBackgroundText,
-    applyCreateNewChar,
-    applyExpression,
-    applyExpressionMode,
-    applyExpressionText,
-    applyExtractedParams,
-    applyNegative,
-    applyNegativeMode,
-    applyNegativeText,
-    applyOutfit,
-    applyOutfitMode,
-    applyOutfitText,
-    applyPose,
-    applyPoseMode,
-    applyPoseText,
-    applySamplingParams,
-    applyTargetCharacter,
-    applyingCard,
-    customBackgrounds,
-    customPresets,
-    effectiveComposedLoras,
-    knownCharacterHints,
-    shared,
-  ]);
+      const builtPositive = buildCharacterPrompt(effectiveShared, effectiveChar, {
+        includeAppearance: true,
+        customPresets,
+        customBackgrounds,
+        activeProfile: effectiveProfile,
+      });
+      const builtNegative = buildNegativePromptWithMeta(effectiveShared, effectiveChar, {
+        includeAppearance: true,
+        customPresets,
+        customBackgrounds,
+      });
+      const activeLoraCount = effectiveComposedLoras.length;
+
+      return {
+        effectiveChar,
+        effectiveShared,
+        effectiveProfile,
+        builtPositive,
+        builtNegative,
+        activeLoraCount,
+      };
+    },
+    [
+      activeProfile,
+      applyBackground,
+      applyBackgroundMode,
+      applyCreateNewChar,
+      applyExpression,
+      applyExpressionMode,
+      applyExtractedParams,
+      applyNegative,
+      applyNegativeMode,
+      applyOutfit,
+      applyOutfitMode,
+      applyPose,
+      applyPoseMode,
+      applySamplingParams,
+      applyTargetCharacter,
+      applyingCard,
+      customBackgrounds,
+      customPresets,
+      effectiveComposedLoras,
+      knownCharacterHints,
+      shared,
+    ]
+  );
+
+  const effectiveApplyBuild = useMemo(
+    () =>
+      computeApplyReplicaBuild({
+        outfitText: deferredApplyOutfitText,
+        poseText: deferredApplyPoseText,
+        expressionText: deferredApplyExpressionText,
+        backgroundText: deferredApplyBackgroundText,
+        negativeText: deferredApplyNegativeText,
+      }),
+    [
+      computeApplyReplicaBuild,
+      deferredApplyBackgroundText,
+      deferredApplyExpressionText,
+      deferredApplyNegativeText,
+      deferredApplyOutfitText,
+      deferredApplyPoseText,
+    ]
+  );
 
   const applyModalConflicts = useMemo(() => {
     if (!effectiveApplyBuild) return [];
@@ -1687,6 +2052,48 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
       return res;
     },
     [onChangeCards]
+  );
+
+  const flushPendingThumbBackfill = useCallback(() => {
+    const batch = pendingThumbBackfillRef.current;
+    if (batch.size === 0) return;
+    const snapshot = new Map(batch);
+    batch.clear();
+
+    let changed = false;
+    const next = cardsRef.current.map((c) => {
+      const thumb = snapshot.get(c.id);
+      if (!thumb || c.thumbnailDataUrl) return c;
+      changed = true;
+      return { ...c, thumbnailDataUrl: thumb };
+    });
+    if (changed) {
+      commitCards(next);
+    }
+  }, [commitCards]);
+
+  flushThumbBackfillRef.current = flushPendingThumbBackfill;
+
+  const handleBackfillThumbnail = useCallback(
+    (cardId: string, thumbnailDataUrl: string) => {
+      if (!thumbnailDataUrl || deletedIdsSessionRef.current.has(cardId)) return;
+      pendingThumbBackfillRef.current.set(cardId, thumbnailDataUrl);
+      if (thumbBackfillTimerRef.current !== null) {
+        window.clearTimeout(thumbBackfillTimerRef.current);
+      }
+      thumbBackfillTimerRef.current = window.setTimeout(() => {
+        thumbBackfillTimerRef.current = null;
+        flushThumbBackfillRef.current();
+      }, 950);
+    },
+    []
+  );
+
+  const handleOpenCardFineTuner = useCallback(
+    (card: WorkflowCollectionCard) => {
+      openFineTuner(card, 'positive');
+    },
+    [openFineTuner]
   );
 
   const handleScanLocalFolder = useCallback(
@@ -2274,15 +2681,21 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     }
 
     let storedInIdb = false;
+    let compactThumb = '';
     if (draft.imageFile && isIndexedDbSupported()) {
-      storedInIdb = await saveCardImageBlob(cardId, {
-        blob: draft.imageFile,
-        mimeType: draft.imageFile.type || draft.originalImageMime || 'image/png',
-        width: draft.originalImageWidth,
-        height: draft.originalImageHeight,
-        byteSize: draft.imageFile.size,
-        updatedAt: now,
-      });
+      const [idbOk, generatedThumb] = await Promise.all([
+        saveCardImageBlob(cardId, {
+          blob: draft.imageFile,
+          mimeType: draft.imageFile.type || draft.originalImageMime || 'image/png',
+          width: draft.originalImageWidth,
+          height: draft.originalImageHeight,
+          byteSize: draft.imageFile.size,
+          updatedAt: now,
+        }),
+        createCompactThumbnailDataUrl(draft.imageFile, 220),
+      ]);
+      storedInIdb = idbOk;
+      compactThumb = generatedThumb;
     }
 
     let fallbackInlineDataUrl = draft.originalImageDataUrl;
@@ -2298,7 +2711,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
       id: cardId,
       title,
       tags,
-      thumbnailDataUrl: storedInIdb ? '' : fallbackInlineDataUrl || '',
+      thumbnailDataUrl: storedInIdb ? compactThumb : fallbackInlineDataUrl || '',
       originalImageDataUrl: storedInIdb ? undefined : fallbackInlineDataUrl,
       originalImageMime: draft.originalImageMime,
       originalImageWidth: draft.originalImageWidth,
@@ -2370,48 +2783,51 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     }
   };
 
-  const handleToggleCardPrivate = (
-    cardId: string,
-    e?: React.SyntheticEvent
-  ) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    const target = cardsRef.current.find((c) => c.id === cardId);
-    if (!target) return;
-    const nextPrivate = !target.isPrivate;
-    const res = commitCards(
-      cardsRef.current.map((c) => {
-        if (c.id !== cardId) return c;
-        const updated: WorkflowCollectionCard = {
-          ...c,
-          isPrivate: nextPrivate,
-          updatedAt: Date.now(),
-        };
-        updated.contentFingerprint = computeCardContentFingerprint(updated);
-        return updated;
-      }),
-      e
-    );
-    if (res.ok) {
-      setSelectedCardIds((prev) => {
-        if (!prev.has(cardId)) return prev;
-        const next = new Set(prev);
-        next.delete(cardId);
-        return next;
-      });
-      if (editingCardId === cardId) {
-        setEditIsPrivate(nextPrivate);
+  const handleToggleCardPrivate = useCallback(
+    (cardId: string, e?: React.SyntheticEvent) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
       }
-      setImportNotice({
-        type: 'ok',
-        text: nextPrivate
-          ? `已将「${target.title}」设为私密（常规列表与默认导出已隐藏）`
-          : `已将「${target.title}」取消私密并移回公开列表`,
-      });
-    }
-  };
+      const target = cardsRef.current.find((c) => c.id === cardId);
+      if (!target) return;
+      const nextPrivate = !target.isPrivate;
+      const res = commitCards(
+        cardsRef.current.map((c) => {
+          if (c.id !== cardId) return c;
+          const updated: WorkflowCollectionCard = {
+            ...c,
+            isPrivate: nextPrivate,
+            updatedAt: Date.now(),
+          };
+          updated.contentFingerprint = computeCardContentFingerprint(updated);
+          return updated;
+        }),
+        e
+      );
+      if (res.ok) {
+        setSelectedCardIds((prev) => {
+          if (!prev.has(cardId)) return prev;
+          const next = new Set(prev);
+          next.delete(cardId);
+          return next;
+        });
+        setEditingCardId((prevEditing) => {
+          if (prevEditing === cardId) {
+            setEditIsPrivate(nextPrivate);
+          }
+          return prevEditing;
+        });
+        setImportNotice({
+          type: 'ok',
+          text: nextPrivate
+            ? `已将「${target.title}」设为私密（常规列表与默认导出已隐藏）`
+            : `已将「${target.title}」取消私密并移回公开列表`,
+        });
+      }
+    },
+    [commitCards]
+  );
 
   const scheduleDeletePersistenceFlush = useCallback(() => {
     if (deleteFlushScheduledRef.current) return;
@@ -2708,19 +3124,19 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     [commitCards, scheduleDeletePersistenceFlush]
   );
 
-  const handleDeleteCard = (
-    cardId: string,
-    e?: React.MouseEvent<HTMLButtonElement>
-  ) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    if (deletedIdsSessionRef.current.has(cardId)) return;
-    const target = cardsRef.current.find((c) => c.id === cardId);
-    if (!target) return;
-    performDeleteCards([target], false, e);
-  };
+  const handleDeleteCard = useCallback(
+    (cardId: string, e?: React.MouseEvent<HTMLButtonElement>) => {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (deletedIdsSessionRef.current.has(cardId)) return;
+      const target = cardsRef.current.find((c) => c.id === cardId);
+      if (!target) return;
+      performDeleteCards([target], false, e);
+    },
+    [performDeleteCards]
+  );
 
   const handleBulkTogglePrivate = (
     makePrivate: boolean,
@@ -2820,27 +3236,30 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     performDeleteCards(targets, true, e);
   };
 
-  const handleDownloadCardOriginalImage = async (card: WorkflowCollectionCard) => {
-    const resolved = await resolveCardImageBlob(card);
-    if (!resolved) return;
-    const ext =
-      card.imageName.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase() ||
-      (resolved.mimeType.includes('jpeg')
-        ? 'jpg'
-        : resolved.mimeType.includes('webp')
-        ? 'webp'
-        : 'png');
-    const url = URL.createObjectURL(resolved.blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${sanitizeFilenamePrefix(card.title)}.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
+  const handleDownloadCardOriginalImage = useCallback(
+    async (card: WorkflowCollectionCard) => {
+      const resolved = await resolveCardImageBlob(card);
+      if (!resolved) return;
+      const ext =
+        card.imageName.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase() ||
+        (resolved.mimeType.includes('jpeg')
+          ? 'jpg'
+          : resolved.mimeType.includes('webp')
+          ? 'webp'
+          : 'png');
+      const url = URL.createObjectURL(resolved.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${sanitizeFilenamePrefix(card.title)}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    },
+    []
+  );
 
-  const handleDownloadCardJson = (card: WorkflowCollectionCard) => {
+  const handleDownloadCardJson = useCallback((card: WorkflowCollectionCard) => {
     const content = card.rawWorkflowJson || card.apiPromptJson || '{}';
     const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -2851,7 +3270,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  };
+  }, []);
 
   const handleRunCard = async (
     card: WorkflowCollectionCard,
@@ -2936,6 +3355,18 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     }
   };
 
+  const handleRunCardRef = useRef(handleRunCard);
+  handleRunCardRef.current = handleRunCard;
+  const handleRunCardStable = useCallback((card: WorkflowCollectionCard) => {
+    void handleRunCardRef.current(card);
+  }, []);
+
+  const handleWriteSingleCardRef = useRef(handleWriteSingleCardToFolder);
+  handleWriteSingleCardRef.current = handleWriteSingleCardToFolder;
+  const handleWriteSingleCardStable = useCallback((card: WorkflowCollectionCard) => {
+    void handleWriteSingleCardRef.current(card);
+  }, []);
+
   const handleConfirmApplyAndRun = useCallback(
     async (e?: React.SyntheticEvent) => {
       if (e) {
@@ -2943,7 +3374,14 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
         e.stopPropagation();
       }
       if (!applyingCard || !onApplyCardToCharacter || isApplyingAndRunning) return;
-      if (!applyTargetCharId || !effectiveApplyBuild) {
+      const liveBuild = computeApplyReplicaBuild({
+        outfitText: applyOutfitText,
+        poseText: applyPoseText,
+        expressionText: applyExpressionText,
+        backgroundText: applyBackgroundText,
+        negativeText: applyNegativeText,
+      });
+      if (!applyTargetCharId || !liveBuild) {
         setApplyErrorMsg('请先选择要套用的目标角色');
         return;
       }
@@ -3003,7 +3441,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
       }
 
       const { effectiveChar, effectiveProfile, builtPositive, builtNegative, activeLoraCount } =
-        effectiveApplyBuild;
+        liveBuild;
 
       setApplyErrorMsg(null);
       setIsApplyingAndRunning(true);
@@ -3117,7 +3555,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
       applyingCard,
       comfyUrl,
       commitCards,
-      effectiveApplyBuild,
+      computeApplyReplicaBuild,
       effectiveComposedLoras,
       isApplyingAndRunning,
       onApplyCardToCharacter,
@@ -3626,11 +4064,9 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     }
   };
 
-  if (!open) return null;
-
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E2028]/35 backdrop-blur-xs p-2 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E2028]/45 p-2 sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -3837,8 +4273,10 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
         <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
         <div
           ref={bodyScrollRef}
+          style={{ overflowAnchor: 'none' }}
           className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 space-y-3.5"
         >
+          <div ref={topControlsRef} className="space-y-3.5">
           {/* 本地文件夹绑定状态与沙箱降级同步条 */}
           {(boundDirHandle || folderNotice || !fsApiSupported || inRestrictedIframe) && (
             <div
@@ -4683,6 +5121,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
               </div>
             )}
           </div>
+          </div>
 
           {/* 收藏卡片网格 */}
           {filteredCards.length === 0 ? (
@@ -4750,272 +5189,36 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
                       key={`vrow-${rowIndex}`}
                       ref={virtualGrid.measureRowRef(rowIndex)}
                       data-virtual-row={rowIndex}
+                      style={{ contain: 'layout style' }}
                       className={`grid ${rowColsClass} gap-3.5 ${
                         rowIndex < virtualGrid.totalRows - 1 ? 'mb-3.5' : ''
                       }`}
                     >
-                      {rowCards.map((card) => {
-                        const isSendingThis =
-                          runStatus.state === 'sending' && runStatus.cardId === card.id;
-                        const isSelected = selectedCardIds.has(card.id);
-                        const posDisplay = card.applyFineTuneOnSend
-                          ? card.fineTunedPositive
-                          : card.extractedPositive;
-                        const negDisplay = card.applyFineTuneOnSend
-                          ? card.fineTunedNegative
-                          : card.extractedNegative;
-                        const hasModified =
-                          card.fineTunedPositive.trim() !== card.extractedPositive.trim() ||
-                          card.fineTunedNegative.trim() !== card.extractedNegative.trim();
-
-                        return (
-                          <article
-                            key={card.id}
-                            data-card-id={card.id}
-                            onClick={
-                              batchSelectMode
-                                ? (e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    toggleCardSelectionInBatch(card.id, e.shiftKey);
-                                  }
-                                : undefined
-                            }
-                            className={`rounded-[14px] border overflow-hidden flex flex-col transition-colors ${
-                              batchSelectMode ? 'cursor-pointer select-none' : ''
-                            } ${
-                              isSelected
-                                ? 'border-[#7C5CFC] bg-[#FAF8FF] ring-2 ring-[#7C5CFC]/25'
-                                : 'border-[#E0E0E6] bg-white hover:border-[#7C5CFC]/45'
-                            }`}
-                          >
-                            {/* 缩略图与头部 */}
-                            <div className="flex gap-3 p-3.5 border-b border-[#EAEAEF]">
-                              {batchSelectMode && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    toggleCardSelectionInBatch(card.id, e.shiftKey);
-                                  }}
-                                  aria-label={isSelected ? '取消选择此卡片' : '选择此卡片'}
-                                  className={`self-start w-7 h-7 rounded-[8px] border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                                    isSelected
-                                      ? 'border-[#7C5CFC] bg-[#7C5CFC] text-white'
-                                      : 'border-[#D2D4DF] bg-[#FAFAFC] text-[#949AA8] hover:border-[#7C5CFC]/60 hover:text-[#6B48F5]'
-                                  }`}
-                                >
-                                  {isSelected ? (
-                                    <CheckSquare className="w-4 h-4" />
-                                  ) : (
-                                    <Square className="w-4 h-4" />
-                                  )}
-                                </button>
-                              )}
-
-                              <CardThumbnailPreview
-                                card={card}
-                                onOpenLightbox={handleOpenLightbox}
-                              />
-
-                              <div className="min-w-0 flex-1 flex flex-col justify-between">
-                                <div className="space-y-1">
-                                  <div className="flex items-start justify-between gap-1.5">
-                                    <h4 className="text-[13.5px] font-semibold text-[#1E2028] leading-snug line-clamp-2 break-words">
-                                      {card.title}
-                                    </h4>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={(e) => handleToggleCardPrivate(card.id, e)}
-                                        title={card.isPrivate ? '取消私密并移回公开列表' : '设为私密（移入私密区）'}
-                                        className={`h-7 px-2 inline-flex items-center gap-1 rounded-[7px] border text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                                          card.isPrivate
-                                            ? 'border-[#F5B8C4] bg-[#FFF1F3] text-[#C93B58] hover:border-[#E85D75]'
-                                            : 'border-[#E0E0E6] bg-white text-[#686E7E] hover:border-[#E85D75]/50 hover:text-[#C93B58]'
-                                        }`}
-                                      >
-                                        {card.isPrivate ? (
-                                          <Eye className="w-3 h-3" />
-                                        ) : (
-                                          <EyeOff className="w-3 h-3" />
-                                        )}
-                                        <span>{card.isPrivate ? '取消私密' : '设为私密'}</span>
-                                      </button>
-                                      {cardHasImage(card) && (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.preventDefault();
-                                            e.stopPropagation();
-                                            void handleDownloadCardOriginalImage(card);
-                                          }}
-                                          title="下载原始参考图"
-                                          className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-[#F4F2FF] hover:text-[#7C5CFC] cursor-pointer"
-                                        >
-                                          <ImageDown className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.preventDefault();
-                                          e.stopPropagation();
-                                          handleDownloadCardJson(card);
-                                        }}
-                                        title="下载卡片工作流 JSON"
-                                        className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-[#F4F2FF] hover:text-[#7C5CFC] cursor-pointer"
-                                      >
-                                        <Download className="w-3.5 h-3.5" />
-                                      </button>
-                                      {boundDirHandle && (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.preventDefault();
-                                            e.stopPropagation();
-                                            void handleWriteSingleCardToFolder(card);
-                                          }}
-                                          title="写入当前绑定的本地文件夹"
-                                          className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-emerald-50 hover:text-emerald-600 cursor-pointer"
-                                        >
-                                          <FolderSync className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        data-card-delete-btn={card.id}
-                                        onClick={(e) => handleDeleteCard(card.id, e)}
-                                        title="删除此卡片"
-                                        aria-label={`删除卡片 ${card.title}`}
-                                        className="w-7 h-7 inline-flex items-center justify-center rounded-[7px] text-[#949AA8] hover:bg-[#FFF1F3] hover:text-[#E85D75] cursor-pointer"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  <div className="text-[11px] text-[#686E7E] truncate">
-                                    {card.tags.length > 0 ? card.tags.join(' · ') : '未分类'}
-                                  </div>
-                                </div>
-
-                                <div className="text-[10.5px] text-[#8E94A4] font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  <span>{formatFormatLabel(card.workflowFormat)}</span>
-                                  {card.originalImageWidth && card.originalImageHeight && (
-                                    <span>
-                                      · {card.originalImageWidth}×{card.originalImageHeight}
-                                    </span>
-                                  )}
-                                  {hasModified && (
-                                    <span className="text-[#6B48F5] font-sans font-medium">
-                                      · 已微调
-                                    </span>
-                                  )}
-                                  {card.lastPromptId && (
-                                    <span className="text-emerald-600">
-                                      · #{card.lastPromptId.slice(0, 6)}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* 可点击唤出微调的提示词摘要区（批量模式下点击同样快速勾选） */}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                if (batchSelectMode) {
-                                  toggleCardSelectionInBatch(card.id, e.shiftKey);
-                                } else {
-                                  openFineTuner(card, 'positive');
-                                }
-                              }}
-                              title={
-                                batchSelectMode
-                                  ? '点击勾选/取消此卡片（按住 Shift 支持连选）'
-                                  : '点击唤出可视化 Tag 微调面板'
-                              }
-                              className={`flex-1 px-3.5 py-2.5 text-left transition-colors cursor-pointer space-y-1.5 ${
-                                isSelected
-                                  ? 'bg-[#F5F2FF]/80 hover:bg-[#EFEAFF]'
-                                  : 'bg-[#FAFAFC] hover:bg-[#F5F3FF]/60'
-                              }`}
-                            >
-                              <div className="text-[11px] text-[#373C4B] font-mono line-clamp-2 break-words leading-relaxed">
-                                <span className="font-sans font-semibold text-[#6B48F5] mr-1">
-                                  Pos:
-                                </span>
-                                {posDisplay || '（空）'}
-                              </div>
-                              <div className="text-[11px] text-[#686E7E] font-mono line-clamp-1 break-words">
-                                <span className="font-sans font-semibold text-[#E85D75] mr-1">
-                                  Neg:
-                                </span>
-                                {negDisplay || '（空）'}
-                              </div>
-                            </button>
-
-                            {/* 卡片底部操作栏 */}
-                            <div
-                              onClick={(e) => {
-                                if (batchSelectMode) {
-                                  e.stopPropagation();
-                                }
-                              }}
-                              className="px-3 py-2.5 bg-white border-t border-[#EAEAEF] flex items-center gap-1.5"
-                            >
-                              {onApplyCardToCharacter && characters.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => openApplyToCharacter(card, e)}
-                                  title="使用指定角色卡来复刻这张收藏图（保留角色身份，带入图中的服装、动作与工作流参数）"
-                                  className="flex-1 min-w-0 h-8 px-2 inline-flex items-center justify-center gap-1 text-[11px] font-medium rounded-[9px] border border-[#F5B8C4] bg-[#FFF5F7] text-[#C93B58] hover:bg-[#FFE8ED] hover:border-[#E85D75] transition-colors whitespace-nowrap cursor-pointer"
-                                >
-                                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                                  <span className="truncate">用角色复刻</span>
-                                </button>
-                              )}
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  openFineTuner(card, 'positive');
-                                }}
-                                className="flex-1 min-w-0 h-8 px-2 inline-flex items-center justify-center gap-1 text-[11px] font-medium rounded-[9px] border border-[#E0E0E6] bg-white text-[#4C5264] hover:border-[#7C5CFC]/50 hover:text-[#6B48F5] transition-colors whitespace-nowrap cursor-pointer"
-                              >
-                                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate">微调提示词</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  void handleRunCard(card);
-                                }}
-                                disabled={isSendingThis}
-                                className="flex-1 min-w-0 h-8 px-2 inline-flex items-center justify-center gap-1 text-[11px] font-medium rounded-[9px] bg-gradient-to-b from-[#8A6CFF] to-[#7C5CFC] text-white shadow-[0_2px_6px_rgba(124,92,252,0.24)] hover:brightness-105 disabled:opacity-50 transition-all whitespace-nowrap cursor-pointer"
-                              >
-                                {isSendingThis ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                                ) : (
-                                  <Play className="w-3.5 h-3.5 shrink-0" />
-                                )}
-                                <span className="truncate">
-                                  {isSendingThis ? '发送中...' : '运行发送 UI'}
-                                </span>
-                              </button>
-                            </div>
-                          </article>
-                        );
-                      })}
+                      {rowCards.map((card) => (
+                        <WorkflowCardItem
+                          key={card.id}
+                          card={card}
+                          scrollContainerRef={bodyScrollRef}
+                          batchSelectMode={batchSelectMode}
+                          isSelected={selectedCardIds.has(card.id)}
+                          isSending={
+                            runStatus.state === 'sending' && runStatus.cardId === card.id
+                          }
+                          hasBoundDir={Boolean(boundDirHandle)}
+                          canApplyToChar={Boolean(onApplyCardToCharacter && characters.length > 0)}
+                          onToggleBatchSelect={toggleCardSelectionInBatch}
+                          onOpenLightbox={handleOpenLightbox}
+                          onTogglePrivate={handleToggleCardPrivate}
+                          onDownloadImage={handleDownloadCardOriginalImage}
+                          onDownloadJson={handleDownloadCardJson}
+                          onWriteToFolder={handleWriteSingleCardStable}
+                          onDelete={handleDeleteCard}
+                          onOpenFineTuner={handleOpenCardFineTuner}
+                          onOpenApply={openApplyToCharacter}
+                          onRunCard={handleRunCardStable}
+                          onBackfillThumbnail={handleBackfillThumbnail}
+                        />
+                      ))}
                     </div>
                   );
                 })}
@@ -5035,7 +5238,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
             <div
               role="status"
               aria-live="polite"
-              className={`pointer-events-auto max-w-full sm:max-w-[460px] rounded-[11px] border px-3.5 py-2.5 shadow-[0_8px_24px_rgba(18,22,33,0.14)] backdrop-blur-md flex items-center gap-2.5 text-[12px] ${
+              className={`pointer-events-auto max-w-full sm:max-w-[460px] rounded-[11px] border px-3.5 py-2.5 shadow-[0_8px_24px_rgba(18,22,33,0.14)] flex items-center gap-2.5 text-[12px] ${
                 deleteStatus.phase === 'warn'
                   ? 'border-amber-300 bg-amber-50/95 text-amber-900'
                   : deleteStatus.phase === 'done'
@@ -5421,7 +5624,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
         {/* 右侧可视化微调抽屉 */}
         {editingCard && (
           <div
-            className="absolute inset-0 z-20 flex justify-end bg-[#1E2028]/25 backdrop-blur-[1px]"
+            className="absolute inset-0 z-20 flex justify-end bg-[#1E2028]/35"
             onClick={(e) => {
               if (e.target === e.currentTarget) setEditingCardId(null);
             }}
@@ -5433,7 +5636,8 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
                   <DrawerThumbnailButton
                     card={editingCard}
                     alt={editTitle}
-                    onOpenLightbox={(id) => setLightboxCardId(id)}
+                    onOpenLightbox={handleOpenLightbox}
+                    onBackfillThumbnail={handleBackfillThumbnail}
                   />
                   <div className="min-w-0">
                     <h3 className="text-[13.5px] font-bold text-[#1E2028] truncate">
@@ -5788,7 +5992,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
             role="dialog"
             aria-modal="true"
             aria-label={`参考图大图预览：${lightboxCard.title}`}
-            className="fixed inset-0 z-[70] flex flex-col bg-[#0E1016]/88 backdrop-blur-sm p-3 sm:p-6"
+            className="fixed inset-0 z-[70] flex flex-col bg-[#0E1016]/94 p-3 sm:p-6"
             onClick={(e) => {
               if (e.target === e.currentTarget) setLightboxCardId(null);
             }}
@@ -5970,7 +6174,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
             role="dialog"
             aria-modal="true"
             aria-label={`用角色卡复刻收藏图「${applyingCard.title}」`}
-            className="fixed inset-0 z-[65] flex items-center justify-center bg-[#1E2028]/45 backdrop-blur-[2px] p-3 sm:p-6"
+            className="fixed inset-0 z-[65] flex items-center justify-center bg-[#1E2028]/55 p-3 sm:p-6"
             onClick={(e) => {
               e.stopPropagation();
               if (e.target === e.currentTarget) {
@@ -5988,7 +6192,8 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
                   <DrawerThumbnailButton
                     card={applyingCard}
                     alt={applyingCard.title}
-                    onOpenLightbox={(id) => setLightboxCardId(id)}
+                    onOpenLightbox={handleOpenLightbox}
+                    onBackfillThumbnail={handleBackfillThumbnail}
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
@@ -7574,7 +7779,7 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
             <div
               role="status"
               aria-live="polite"
-              className={`pointer-events-auto w-auto max-w-full rounded-[12px] border px-4 py-2.5 shadow-[0_12px_32px_rgba(18,22,33,0.18)] backdrop-blur-md flex items-center gap-2.5 text-[12.5px] ${
+              className={`pointer-events-auto w-auto max-w-full rounded-[12px] border px-4 py-2.5 shadow-[0_12px_32px_rgba(18,22,33,0.18)] flex items-center gap-2.5 text-[12.5px] ${
                 applyRunToast.tone === 'success'
                   ? 'border-emerald-300 bg-emerald-50/95 text-emerald-900'
                   : applyRunToast.tone === 'error'
@@ -7618,4 +7823,13 @@ export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = (
     </div>
   );
 };
+
+export const WorkflowCollectionModal: React.FC<WorkflowCollectionModalProps> = ({
+  open,
+  ...props
+}) => {
+  if (!open) return null;
+  return <WorkflowCollectionModalContent {...props} />;
+};
+
 

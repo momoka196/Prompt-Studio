@@ -425,6 +425,89 @@ export async function readImageDimensions(
   }
 }
 
+function encodeCanvasCompactThumbnail(
+  canvas: HTMLCanvasElement
+): string {
+  for (const [mime, quality] of [
+    ['image/webp', 0.78],
+    ['image/webp', 0.62],
+    ['image/jpeg', 0.78],
+    ['image/jpeg', 0.6],
+  ] as const) {
+    try {
+      const url = canvas.toDataURL(mime, quality);
+      if (url && url.startsWith(`data:${mime}`) && url.length <= 48_000) {
+        return url;
+      }
+    } catch {
+      // ignore unsupported mime
+    }
+  }
+  return '';
+}
+
+export async function createCompactThumbnailDataUrl(
+  blob: Blob,
+  maxEdge = 220
+): Promise<string> {
+  if (typeof document === 'undefined' || !blob || blob.size === 0) return '';
+
+  // 优先使用 createImageBitmap 异步解码，完成后立即 close() 释放高分辨率位图内存
+  if (typeof createImageBitmap === 'function') {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(blob);
+      const srcW = bitmap.width;
+      const srcH = bitmap.height;
+      if (srcW > 0 && srcH > 0) {
+        const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+        const targetW = Math.max(1, Math.round(srcW * scale));
+        const targetH = Math.max(1, Math.round(srcH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+          const encoded = encodeCanvasCompactThumbnail(canvas);
+          if (encoded) return encoded;
+        }
+      }
+    } catch {
+      // 降级到 Image 解码路径
+    } finally {
+      bitmap?.close();
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('无法解码缩略图'));
+      el.src = objectUrl;
+    });
+    const srcW = img.naturalWidth || img.width || 0;
+    const srcH = img.naturalHeight || img.height || 0;
+    if (srcW <= 0 || srcH <= 0) return '';
+    const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    return encodeCanvasCompactThumbnail(canvas);
+  } catch {
+    return '';
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export async function readImageOriginalData(
   file: File
 ): Promise<OriginalImageReadResult> {
@@ -1741,9 +1824,12 @@ export async function buildWorkflowCardFromPngFile(
     };
   }
 
-  const dims = await readImageDimensions(file);
-  const imageContentHash = await computeBlobContentHash(file);
   const idbAvailable = isIndexedDbSupported();
+  const [dims, imageContentHash, compactThumb] = await Promise.all([
+    readImageDimensions(file),
+    computeBlobContentHash(file),
+    idbAvailable ? createCompactThumbnailDataUrl(file, 220) : Promise.resolve(''),
+  ]);
   let inlineOriginalDataUrl: string | undefined;
   if (!idbAvailable) {
     try {
@@ -1774,7 +1860,7 @@ export async function buildWorkflowCardFromPngFile(
     id: `wf-card-${now}-${idxToken}${Math.random().toString(36).slice(2, 7)}`,
     title: baseTitle,
     tags: autoTags,
-    thumbnailDataUrl: inlineOriginalDataUrl ?? '',
+    thumbnailDataUrl: inlineOriginalDataUrl ?? compactThumb ?? '',
     originalImageDataUrl: inlineOriginalDataUrl,
     originalImageMime: file.type || 'image/png',
     originalImageWidth: dims.width,
@@ -2891,7 +2977,13 @@ export async function dedupeAndMergeIncomingCards(
       originalImageDataUrl:
         isIndexedDbSupported() && incomingBlob ? undefined : item.card.originalImageDataUrl,
       thumbnailDataUrl:
-        isIndexedDbSupported() && incomingBlob ? '' : item.card.thumbnailDataUrl,
+        isIndexedDbSupported() && incomingBlob
+          ? item.card.thumbnailDataUrl &&
+            item.card.thumbnailDataUrl.length <= 48_000 &&
+            item.card.thumbnailDataUrl !== item.card.originalImageDataUrl
+            ? item.card.thumbnailDataUrl
+            : ''
+          : item.card.thumbnailDataUrl,
     };
     const incomingContentHash = computeCardContentFingerprint(normalizedIncoming);
     normalizedIncoming.contentFingerprint = incomingContentHash;

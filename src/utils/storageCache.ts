@@ -192,6 +192,8 @@ export function normalizeWorkflowCards(raw: unknown): WorkflowCollectionCard[] {
         ? rec.originalImageDataUrl
         : undefined;
     const hasBlob = Boolean(rec.hasOriginalImageBlob);
+    const compactThumb =
+      rawThumb && rawThumb.length <= 48_000 && rawThumb !== rawOriginal ? rawThumb : '';
     cards.push({
       id: rec.id,
       title:
@@ -203,7 +205,7 @@ export function normalizeWorkflowCards(raw: unknown): WorkflowCollectionCard[] {
             .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
             .map((t) => t.trim())
         : [],
-      thumbnailDataUrl: hasBlob ? '' : rawThumb || rawOriginal || '',
+      thumbnailDataUrl: hasBlob ? compactThumb : rawThumb || rawOriginal || '',
       originalImageDataUrl: hasBlob ? undefined : rawOriginal,
       originalImageMime:
         typeof rec.originalImageMime === 'string' ? rec.originalImageMime : undefined,
@@ -578,10 +580,16 @@ export async function migrateCardInlineImagesToIdb(
         },
       });
       changed = true;
+      const keepCompactThumb =
+        c.thumbnailDataUrl &&
+        c.thumbnailDataUrl.length <= 48_000 &&
+        c.thumbnailDataUrl !== c.originalImageDataUrl
+          ? c.thumbnailDataUrl
+          : '';
       return {
         ...c,
         originalImageDataUrl: undefined,
-        thumbnailDataUrl: '',
+        thumbnailDataUrl: keepCompactThumb,
         hasOriginalImageBlob: true,
         imageByteSize: blob.size,
       };
@@ -913,24 +921,15 @@ export function saveWorkflowCardsSafely(cards: WorkflowCollectionCard[]): {
     return { ok: true };
   }
 
-  // 当卡片数量较大或存在大图时，优先持久化轻量索引到 localStorage，避免 JSON.stringify 数百张原图阻塞主线程
+  // 当卡片数量较大或存在内嵌原图时，IndexedDB 已作为权威主存储，跳过同步 JSON.stringify 阻塞主线程
   const hasAnyInlineOriginal = cards.some((c) => Boolean(c.originalImageDataUrl));
-  if (idbAvailable && (cards.length > 30 || hasAnyInlineOriginal)) {
+  if (idbAvailable && (cards.length > 25 || hasAnyInlineOriginal)) {
     try {
-      const lightPayload = JSON.stringify(buildLightweightCardsForLocalStorage(cards));
-      if (lightPayload.length < 2_500_000) {
-        localStorage.setItem(STUDIO_WORKFLOW_CARDS_KEY, lightPayload);
-      } else {
-        // 避免 localStorage 残留过期的旧列表而在刷新时复活已删除卡片
+      if (localStorage.getItem(STUDIO_WORKFLOW_CARDS_KEY) !== null) {
         localStorage.removeItem(STUDIO_WORKFLOW_CARDS_KEY);
       }
     } catch {
-      // IndexedDB 已完成持久化，忽略 localStorage 配额限制
-      try {
-        localStorage.removeItem(STUDIO_WORKFLOW_CARDS_KEY);
-      } catch {
-        // ignore
-      }
+      // IndexedDB 已完成持久化，忽略 localStorage 访问异常
     }
     return { ok: true };
   }
