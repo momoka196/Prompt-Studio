@@ -4067,7 +4067,7 @@ export function extractCardLoras(card: WorkflowCollectionCard): ExtractedCardLor
 }
 
 const STUDIO_BOILERPLATE_TOKEN_RE =
-  /^(?:solo|1girl|2girls|3girls|multiple girls|1boy|2boys|masterpiece|best quality|high quality|amazing quality|very aesthetic|aesthetic|newest|recent|absurdres|highres|ultra detailed|extremely detailed|detailed|anime style|anime illustration|anime coloring|flat color|cell shading|source_anime|safe|general|sensitive|questionable|explicit|nsfw|sfw|upper body|cowboy shot|half body|full body|portrait|chibi|flat chest|small breasts|slender|narrow waist|petite|small stature|short legs|stubby legs|childlike proportions|small body|baby|loli|toddlercon|lolicon|pedo|narrow shoulders|toddling)$/i;
+  /^(?:solo|1girl|masterpiece|best quality|high quality|amazing quality|very aesthetic|aesthetic|newest|recent|absurdres|highres|ultra detailed|extremely detailed|detailed|anime style|anime illustration|anime coloring|flat color|cell shading|source_anime|safe|general|sensitive|questionable|explicit|nsfw|sfw|upper body|cowboy shot|half body|full body|portrait|chibi|flat chest|small breasts|slender|narrow waist|petite|small stature|short legs|stubby legs|childlike proportions|small body|baby|loli|toddlercon|lolicon|pedo|narrow shoulders|toddling)$/i;
 
 const META_PREFIX_TOKEN_RE = /^(?:rating:|score_|year\s+\d{4}|20\d{2}s?$|by\s+|@|<lora:)/i;
 

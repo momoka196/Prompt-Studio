@@ -297,6 +297,15 @@ const ANTI_DUPLICATE_ONLY_TAGS = [
   'two characters in frame',
 ];
 
+const MULTI_PERSON_SUBJECT_RE =
+  /\b(?:\d+\+?boys?|[2-9]\d*\+?girls?|multiple\s+(?:girls?|boys?|others?|people|subjects?)|1other|2others|3others|crowd|couple)\b/i;
+
+const MULTI_GIRL_COUNT_RE =
+  /\b(?:[2-9]\d*\+?girls?|multiple\s+girls?)\b/i;
+
+const MULTI_SUBJECT_SUPPRESSION_TAG_RE =
+  /^(?:multiple subjects|second character|another character|two characters in frame|1other|companion|look-alike|duplicate|clone)$/i;
+
 const PAJAMA_BED_GUARD_TAGS = [
   'bed',
   'on bed',
@@ -1151,7 +1160,12 @@ function resolveAndBuildCharacterSegments(
   const baseText = segments.map((s) => s.formatted).join(', ');
   const hasSolo = /\bsolo\b/i.test(baseText);
   const has1Girl = /\b1girl\b/i.test(baseText);
-  const soloPrefix = [!hasSolo ? '(solo:1.25)' : '', !has1Girl ? '1girl' : '']
+  const hasMultiPerson = MULTI_PERSON_SUBJECT_RE.test(baseText);
+  const hasMultiGirlCount = MULTI_GIRL_COUNT_RE.test(baseText);
+  const soloPrefix = [
+    !hasSolo && !hasMultiPerson ? '(solo:1.25)' : '',
+    !has1Girl && !hasMultiGirlCount ? '1girl' : '',
+  ]
     .filter(Boolean)
     .join(', ');
   const soloAnchor = soloPrefix ? `${soloPrefix}, ` : '';
@@ -1355,6 +1369,8 @@ export function buildNegativePromptWithMeta(
   const combinedPositive = positiveTexts.filter(Boolean).join(' , ');
   const hasExplicitPlush = PLUSH_KEYWORD_RE.test(combinedPositive);
   const hasPajama = PAJAMA_KEYWORD_RE.test(combinedPositive);
+  const hasMultiPersonScene =
+    charList.length > 1 || MULTI_PERSON_SUBJECT_RE.test(combinedPositive);
   const hasExplicitStandingPose =
     charList.some((c) => isExplicitStandingPoseText(c.pose.text)) &&
     !SITTING_OR_CROUCHING_TAG_RE.test(combinedPositive);
@@ -1405,6 +1421,14 @@ export function buildNegativePromptWithMeta(
     appendedTags.push(tag.trim());
   };
 
+  const pushGuardTagRespectingMulti = (tag: string) => {
+    const cleanKey = stripWeightSyntax(tag).replace(/\s+/g, ' ').trim();
+    if (hasMultiPersonScene && MULTI_SUBJECT_SUPPRESSION_TAG_RE.test(cleanKey)) {
+      return;
+    }
+    pushUnique(tag);
+  };
+
   const positiveCleanSet = new Set(
     splitPromptTags(combinedPositive)
       .map((t) => stripWeightSyntax(t).replace(/_/g, ' ').replace(/\s+/g, ' ').trim())
@@ -1413,9 +1437,9 @@ export function buildNegativePromptWithMeta(
   const hasExplicitBedPose = /\b(?:on bed|lying on bed|sitting on bed)\b/i.test(combinedPositive);
 
   if (hasExplicitPlush) {
-    ANTI_DUPLICATE_ONLY_TAGS.forEach(pushUnique);
+    ANTI_DUPLICATE_ONLY_TAGS.forEach(pushGuardTagRespectingMulti);
   } else {
-    NO_PLUSH_GUARD_TAGS.forEach(pushUnique);
+    NO_PLUSH_GUARD_TAGS.forEach(pushGuardTagRespectingMulti);
   }
 
   if (hasPajama) {
@@ -1430,7 +1454,7 @@ export function buildNegativePromptWithMeta(
     if (!hasExplicitPlush) {
       PAJAMA_PLUSH_GUARD_TAGS.forEach(pushUnique);
     }
-    ANTI_DUPLICATE_ONLY_TAGS.forEach(pushUnique);
+    ANTI_DUPLICATE_ONLY_TAGS.forEach(pushGuardTagRespectingMulti);
   }
 
   if (hasHandSleeveConflict || hasPoseExprGuard) {
@@ -2316,18 +2340,34 @@ export function detectConflicts(
       });
     }
 
-    // 5g. 单人/多人数量标签内部冲突
-    const soloInPrompt = combinedTokens.find((t) => /^(?:solo|1girl)$/i.test(t.clean));
-    const multiInPrompt = combinedTokens.find((t) =>
-      /\b(?:2girls|3girls|multiple girls|crowd|1boy)\b/i.test(t.clean)
+    // 5g. 单人/多人数量标签内部冲突（允许 1girl 与 1boy 等异性/伴侣数量词共存）
+    const soloToken = combinedTokens.find((t) => /^solo$/i.test(t.clean));
+    const oneGirlToken = combinedTokens.find((t) => /^1girl$/i.test(t.clean));
+    const multiPersonToken = combinedTokens.find((t) =>
+      MULTI_PERSON_SUBJECT_RE.test(t.clean)
     );
-    if (soloInPrompt && multiInPrompt) {
-      const fixTok = multiInPrompt.scope === 'character' ? multiInPrompt : soloInPrompt;
+    const multiGirlToken = combinedTokens.find((t) =>
+      MULTI_GIRL_COUNT_RE.test(t.clean)
+    );
+    if (soloToken && multiPersonToken) {
+      const fixTok = multiPersonToken.scope === 'character' ? multiPersonToken : soloToken;
       pushSemanticConflict({
-        id: `conflict-count-${char.id}-${multiInPrompt.clean}`,
+        id: `conflict-count-${char.id}-solo-${multiPersonToken.clean}`,
         severity: 'error',
-        title: `人数标签自相矛盾："${soloInPrompt.clean}" vs "${multiInPrompt.clean}"`,
-        detail: `「${char.name}」与共享层同时包含 "${soloInPrompt.raw}" 和 "${multiInPrompt.raw}"，会导致人数错乱。`,
+        title: `人数标签自相矛盾："${soloToken.clean}" vs "${multiPersonToken.clean}"`,
+        detail: `「${char.name}」与共享层同时包含 "${soloToken.raw}" 和 "${multiPersonToken.raw}"，会导致人数错乱。`,
+        characterId: fixTok.characterId,
+        slot: fixTok.slot,
+        fixType: fixTok.scope === 'character' ? 'remove-character-tag' : 'remove-shared-tag',
+        targetTag: fixTok.clean,
+      });
+    } else if (oneGirlToken && multiGirlToken) {
+      const fixTok = multiGirlToken.scope === 'character' ? multiGirlToken : oneGirlToken;
+      pushSemanticConflict({
+        id: `conflict-count-${char.id}-1girl-${multiGirlToken.clean}`,
+        severity: 'error',
+        title: `人数标签自相矛盾："${oneGirlToken.clean}" vs "${multiGirlToken.clean}"`,
+        detail: `「${char.name}」与共享层同时包含 "${oneGirlToken.raw}" 和 "${multiGirlToken.raw}"，会导致人数错乱。`,
         characterId: fixTok.characterId,
         slot: fixTok.slot,
         fixType: fixTok.scope === 'character' ? 'remove-character-tag' : 'remove-shared-tag',
